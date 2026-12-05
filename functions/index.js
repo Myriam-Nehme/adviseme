@@ -1,0 +1,14 @@
+const {onCall,HttpsError}=require('firebase-functions/v2/https');
+const {onDocumentDeleted}=require('firebase-functions/v2/firestore');
+const {initializeApp}=require('firebase-admin/app');
+const {getFirestore,FieldValue}=require('firebase-admin/firestore');
+initializeApp();
+const db=getFirestore();
+exports.waitlistRelease=onDocumentDeleted({document:'taken/{slotId}',maxInstances:3},async event=>{
+ const data=event.data?.data();if(!data?.professorId||!data.start||data.start.toMillis()<=Date.now())return;
+ const members=await db.collection('waitlists').doc(data.professorId).collection('members').limit(400).get();
+ const writer=db.bulkWriter();for(const member of members.docs){const id=Buffer.from(`${event.id}:${member.id}`).toString('base64url');writer.set(db.collection('notifications').doc(id),{userId:member.id,title:'Appointment time released',body:'A reserved time was released. Check current availability; this is not a reservation.',kind:'info',read:false,time:FieldValue.serverTimestamp()});}await writer.close();
+});
+function requireAdmin(request){if(request.auth?.token.advisemeAdmin!==true||!request.auth.token.email_verified||!request.auth.token.email?.endsWith('@net.usek.edu.lb'))throw new HttpsError('permission-denied','Administrator authorization required.');}
+exports.adminOverview=onCall(async request=>{requireAdmin(request);const [students,professors,bookings,completed]=await Promise.all([db.collection('users').where('role','==','student').count().get(),db.collection('professors').count().get(),db.collection('bookings').count().get(),db.collection('bookings').where('status','==','completed').count().get()]);return {students:students.data().count,professors:professors.data().count,bookings:bookings.data().count,completed:completed.data().count};});
+exports.adminAction=onCall(async request=>{requireAdmin(request);const {kind,first,second}=request.data||{};if(typeof first!=='string'||typeof second!=='string'||!first.trim()||!second.trim()||first.length>150||second.length>4000)throw new HttpsError('invalid-argument','Invalid input.');if(kind==='announce'){await db.collection('announcements').add({title:first.trim(),body:second.trim(),createdAt:FieldValue.serverTimestamp()});}else if(kind==='advisor'){if(first.includes('/')||second.includes('/')||second.length>150)throw new HttpsError('invalid-argument','Invalid ID.');const user=db.collection('users').doc(first),prof=db.collection('professors').doc(second);await db.runTransaction(async tx=>{const [u,p]=await Promise.all([tx.get(user),tx.get(prof)]);if(u.data()?.role!=='student'||p.data()?.isAdvisor!==true)throw new HttpsError('failed-precondition','Student or advisor not found.');tx.update(user,{advisorId:second});});}else throw new HttpsError('invalid-argument','Unknown action.');await db.collection('adminAudit').add({actor:request.auth.uid,kind,createdAt:FieldValue.serverTimestamp()});return {ok:true};});

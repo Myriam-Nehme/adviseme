@@ -1,0 +1,130 @@
+rules_version = '2';
+
+// AdviseMe - Cloud Firestore security rules.
+// Paste this in Firebase console > Firestore Database > Rules > Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Signed in with a USEK email that was verified by clicking the link.
+    // The two demo accounts are allowed without verification.
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.email.matches('.*@net[.]usek[.]edu[.]lb$')
+        && (request.auth.token.email_verified == true
+            || request.auth.token.email in ['doctor@net.usek.edu.lb', 'lea.saleh@net.usek.edu.lb']);
+    }
+    function me() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    // true if the signed-in user is the professor with this id
+    function isProf(profId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && me().role == 'professor'
+        && me().professorId == profId;
+    }
+
+    // Own profile only. Nobody can make themselves a professor:
+    // the email must be listed in that professor's "emails" field (FR-01).
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid
+        && (request.resource.data.role == 'student'
+            || request.auth.token.email == 'doctor@net.usek.edu.lb'
+            || (request.resource.data.role == 'professor'
+                && request.auth.token.email in
+                   get(/databases/$(database)/documents/professors/$(request.resource.data.professorId)).data.get('emails', [])));
+      // A student may change only their own major, year, courses,
+      // timetable and advisor - never their role.
+      allow update: if signedIn() && request.auth.uid == uid
+        && resource.data.role == 'student'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['major', 'year', 'courses', 'sections', 'timetable', 'advisorId']);
+    }
+
+    // Everyone signed in can see professors; only the professor edits their hours.
+    match /professors/{profId} {
+      allow read: if signedIn();
+      // first-run seeding, only by the demo accounts
+      allow create: if signedIn()
+        && request.auth.token.email in ['doctor@net.usek.edu.lb', 'lea.saleh@net.usek.edu.lb'];
+      allow update: if isProf(profId);
+    }
+
+    // One document per booked slot: this is what prevents double booking.
+    // Only says "taken" - no student details are visible to other students.
+    match /taken/{slotId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && (request.resource.data.studentId == request.auth.uid
+            || isProf(request.resource.data.professorId));
+      allow update: if signedIn() && resource.data.studentId == request.auth.uid
+        && request.resource.data.studentId == request.auth.uid;
+      allow delete: if signedIn()
+        && (resource.data.studentId == request.auth.uid || isProf(resource.data.professorId));
+    }
+
+    // Booking details (topic, note, photo): only the student and that professor.
+    match /bookings/{bookingId} {
+      allow read: if signedIn()
+        && (resource.data.studentId == request.auth.uid || isProf(resource.data.professorId));
+      allow create: if signedIn()
+        && request.resource.data.status == 'upcoming' && !('attendance' in request.resource.data)
+        && (request.resource.data.studentId == request.auth.uid
+            || isProf(request.resource.data.professorId));
+      allow update: if signedIn() && (
+        (resource.data.studentId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reminders','slotId','start','minutes'])
+          && request.resource.data.status in ['upcoming','cancelled'] && resource.data.status != 'completed')
+        || (isProf(resource.data.professorId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','attendance'])
+          && resource.data.status == 'upcoming' && request.resource.data.status == 'completed'
+          && request.resource.data.attendance in ['attended','no_show']
+          && request.time >= resource.data.start - duration.value(15,'m')
+          && (request.resource.data.attendance != 'no_show' || request.time >= resource.data.start + duration.value(resource.data.minutes,'m')))
+      );
+      allow delete: if signedIn() && resource.data.studentId == request.auth.uid && resource.data.status != 'completed';
+      function participant() {
+        let b = get(/databases/$(database)/documents/bookings/$(bookingId)).data;
+        return signedIn() && (b.studentId == request.auth.uid || isProf(b.professorId));
+      }
+      match /messages/{messageId} {
+        allow read: if participant();
+        allow create: if participant() && request.resource.data.keys().hasOnly(['senderId','text','sentAt'])
+          && request.resource.data.senderId == request.auth.uid && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000
+          && request.resource.data.sentAt == request.time;
+      }
+      match /private/{noteId} {
+        allow read: if isProf(get(/databases/$(database)/documents/bookings/$(bookingId)).data.professorId);
+        allow create, update: if isProf(get(/databases/$(database)/documents/bookings/$(bookingId)).data.professorId)
+          && noteId == 'notes' && request.resource.data.keys().hasOnly(['text','updatedAt'])
+          && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+          && request.resource.data.updatedAt == request.time;
+      }
+    }
+
+    match /announcements/{id} { allow read: if signedIn(); }
+
+    match /waitlists/{profId}/members/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid && me().role == 'student'
+        && exists(/databases/$(database)/documents/professors/$(profId))
+        && request.resource.data.keys().hasOnly(['studentId','joinedAt'])
+        && request.resource.data.studentId == uid && request.resource.data.joinedAt == request.time;
+    }
+
+    // Emergency requests: the student who sent it and the professor it was sent to.
+    match /emergencies/{reqId} {
+      allow read: if signedIn()
+        && (resource.data.studentId == request.auth.uid || isProf(resource.data.professorId));
+      allow create: if signedIn() && request.resource.data.status == 'pending';
+      allow update: if isProf(resource.data.professorId);
+    }
+
+    // Alerts: anyone signed in can send one (e.g. a professor's reply);
+    // only the owner can read, mark as read or delete.
+    match /notifications/{id} {
+      allow create: if signedIn();
+      allow read, update, delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+  }
+}

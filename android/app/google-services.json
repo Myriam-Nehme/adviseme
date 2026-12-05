@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "782058856856",
+    "project_id": "adviseme-myriam",
+    "storage_bucket": "adviseme-myriam.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:782058856856:android:d5bffe82575778125e0bed",
+        "android_client_info": {
+          "package_name": "lb.edu.usek.adviseme"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyADptN0rMkNwXzjZabq01aGFzwrjs5M7pA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

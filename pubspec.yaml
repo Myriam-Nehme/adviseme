@@ -1,0 +1,30 @@
+name: adviseme
+description: AdviseMe - academic advising & office-hours scheduling (GIN528 Mobile Programming, USEK).
+publish_to: 'none'
+version: 7.1.0+8
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Backend (see FIREBASE_SETUP.md). "flutter pub get" picks the latest versions.
+  firebase_core:
+  firebase_auth:
+  cloud_firestore:
+  # FR-12 reminders, NFR-10 Beirut time, FR-06 photo
+  flutter_local_notifications:
+  timezone:
+  image_picker:
+  shared_preferences:
+  cloud_functions:
+  url_launcher:
+  qr_flutter:
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
